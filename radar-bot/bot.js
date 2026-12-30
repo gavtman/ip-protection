@@ -74,6 +74,39 @@ function parseMDL(mdlPath) {
   return { domains, entries };
 }
 
+// ─── Input sanitising ─────────────────────────────────────────────────────────
+/** Remove terminal control/escape sequences so untrusted input (CLI args,
+ *  --file contents, MDL owner names) cannot inject ANSI escapes into output. */
+function sanitizeForTerminal(value) {
+  return String(value).replace(/[\x00-\x1f\x7f]/g, '');
+}
+
+const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Normalise user input to a bare hostname, or return null if it is not a
+ * valid domain. Accepts full URLs (scheme, credentials, port, path, query
+ * and fragment are stripped) and a trailing root dot (example.com.).
+ */
+function normalizeDomain(input) {
+  if (typeof input !== 'string') return null;
+  let host = input.trim().toLowerCase();
+  if (!host) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(host)) {
+    try {
+      host = new URL(host).hostname;
+    } catch {
+      return null;
+    }
+  } else {
+    host = host.split(/[/?#]/)[0];          // strip path/query/fragment
+    host = host.slice(host.lastIndexOf('@') + 1); // strip userinfo
+    host = host.split(':')[0];              // strip port
+  }
+  host = host.replace(/\.+$/, '');         // trailing root dot(s)
+  return DOMAIN_RE.test(host) ? host : null;
+}
+
 // ─── Domain look-up ───────────────────────────────────────────────────────────
 /**
  * Check a domain and all its parent domains against the MDL.
@@ -82,7 +115,10 @@ function parseMDL(mdlPath) {
  * @returns {{ matched: boolean, matchedAs: string|null, entry: object|null }}
  */
 function checkDomain(input, domains, entries) {
-  const normalized = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const normalized = normalizeDomain(input);
+  if (!normalized) {
+    return { matched: false, matchedAs: null, entry: null, invalid: true };
+  }
 
   // Walk up the dot-hierarchy
   const parts = normalized.split('.');
@@ -103,15 +139,21 @@ function printHeader() {
 }
 
 function printResult(domain, result) {
-  const { matched, matchedAs, entry } = result;
+  const { matched, matchedAs, entry, invalid } = result;
+  const safeDomain = sanitizeForTerminal(domain);
+  if (invalid) {
+    console.log(`  ${YELLOW}⚠ ${BOLD}${safeDomain}${RESET} — ${YELLOW}INVALID DOMAIN${RESET}`);
+    return;
+  }
   const icon   = matched ? `${GREEN}✔` : `${RED}✘`;
   const status = matched ? `${GREEN}PROTECTED${RESET}` : `${RED}NOT PROTECTED${RESET}`;
-  const label  = domain !== matchedAs && matchedAs ? ` ${DIM}(matched as ${matchedAs})${RESET}` : '';
+  const normalized = normalizeDomain(domain);
+  const label  = normalized !== matchedAs && matchedAs ? ` ${DIM}(matched as ${matchedAs})${RESET}` : '';
 
-  console.log(`  ${icon} ${BOLD}${domain}${RESET} — ${status}${label}`);
+  console.log(`  ${icon} ${BOLD}${safeDomain}${RESET} — ${status}${label}`);
   if (matched && entry) {
-    console.log(`      ${DIM}Owner: ${entry.owner}${RESET}`);
-    console.log(`      ${DIM}Script blocking: ${entry.scriptBlocking}${RESET}`);
+    console.log(`      ${DIM}Owner: ${sanitizeForTerminal(entry.owner)}${RESET}`);
+    console.log(`      ${DIM}Script blocking: ${sanitizeForTerminal(entry.scriptBlocking)}${RESET}`);
   }
 }
 
@@ -127,13 +169,16 @@ function printSummary(total, protected_) {
 // ─── Scan a list of domains and print results ──────────────────────────────────
 function scanDomains(domainList, domains, entries) {
   let protectedCount = 0;
+  let scanned = 0;
   for (const domain of domainList) {
-    if (!domain.trim()) continue;
-    const result = checkDomain(domain, domains, entries);
-    printResult(domain, result);
+    const trimmed = domain.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue; // blank lines / comments
+    scanned++;
+    const result = checkDomain(trimmed, domains, entries);
+    printResult(trimmed, result);
     if (result.matched) protectedCount++;
   }
-  return protectedCount;
+  return { scanned, protectedCount };
 }
 
 
@@ -170,8 +215,36 @@ async function interactiveMode(domains, entries) {
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
+function printUsage() {
+  console.log(`${YELLOW}Usage:${RESET}`);
+  console.log(`  node bot.js <domain> [domain ...]`);
+  console.log(`  node bot.js --file domains.txt`);
+  console.log(`  node bot.js --interactive\n`);
+  console.log(`${YELLOW}Examples:${RESET}`);
+  console.log(`  node bot.js google-analytics.com`);
+  console.log(`  node bot.js 33across.com tynt.com example.com\n`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
+
+  if (args.includes('--help') || args.includes('-h')) {
+    printUsage();
+    return;
+  }
+
+  // Reject unknown flags instead of silently ignoring them (a typo'd flag
+  // previously scanned the remaining args as if nothing was wrong).
+  const KNOWN_FLAGS = new Set(['--interactive', '-i', '--file', '-f', '--help', '-h']);
+  const fileIdxEarly = args.findIndex((a) => a === '--file' || a === '-f');
+  for (let i = 0; i < args.length; i++) {
+    if (i === fileIdxEarly + 1 && fileIdxEarly !== -1) continue; // --file value
+    if (args[i].startsWith('-') && !KNOWN_FLAGS.has(args[i])) {
+      console.error(`${RED}Error: unknown option "${sanitizeForTerminal(args[i])}"${RESET}`);
+      printUsage();
+      process.exit(2);
+    }
+  }
 
   const mdlPath = process.env.MDL_PATH ||
     path.resolve(__dirname, '..', 'Masked-Domain-List.md');
@@ -211,30 +284,28 @@ async function main() {
       console.error(`${RED}Error reading file "${filePath}": ${err.message}${RESET}`);
       process.exit(1);
     }
-    const list = fileContent.split(/\r?\n/).filter(Boolean);
-    const protectedCount = scanDomains(list, domains, entries);
-    printSummary(list.length, protectedCount);
+    const list = fileContent.split(/\r?\n/);
+    const { scanned, protectedCount } = scanDomains(list, domains, entries);
+    printSummary(scanned, protectedCount);
     return;
   }
 
   // Positional domain arguments
   const domainArgs = args.filter((a) => !a.startsWith('-'));
   if (domainArgs.length === 0) {
-    console.log(`${YELLOW}Usage:${RESET}`);
-    console.log(`  node bot.js <domain> [domain ...]`);
-    console.log(`  node bot.js --file domains.txt`);
-    console.log(`  node bot.js --interactive\n`);
-    console.log(`${YELLOW}Examples:${RESET}`);
-    console.log(`  node bot.js google-analytics.com`);
-    console.log(`  node bot.js 33across.com tynt.com example.com\n`);
+    printUsage();
     process.exit(0);
   }
 
-  const protectedCount = scanDomains(domainArgs, domains, entries);
-  printSummary(domainArgs.length, protectedCount);
+  const { scanned, protectedCount } = scanDomains(domainArgs, domains, entries);
+  printSummary(scanned, protectedCount);
 }
 
-main().catch((err) => {
-  console.error(`${RED}Fatal: ${err.message}${RESET}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`${RED}Fatal: ${sanitizeForTerminal(err.message)}${RESET}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseMDL, checkDomain, normalizeDomain, sanitizeForTerminal };

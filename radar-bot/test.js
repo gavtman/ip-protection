@@ -11,41 +11,11 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 
-// ─── Load the modules we need from bot.js ─────────────────────────────────────
-// bot.js uses top-level `main()` which we don't want to invoke, so we re-expose
-// the pure functions directly here for testing.
-
-// Inline the same parseMDL + checkDomain logic so we can test them in isolation.
-
-/** Reproduce parseMDL from bot.js */
-function parseMDL(mdlPath) {
-  const domains = new Set();
-  const entries = new Map();
-  const raw = fs.readFileSync(mdlPath, 'utf8');
-  const tableRowRe = /^\s*([^\s|][^|]*?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*$/;
-  for (const line of raw.split('\n')) {
-    const m = line.match(tableRowRe);
-    if (!m) continue;
-    const domain = m[1].trim().toLowerCase();
-    if (!domain || domain === 'domain' || /^-+$/.test(domain)) continue;
-    domains.add(domain);
-    entries.set(domain, { owner: m[2].trim(), scriptBlocking: m[3].trim() });
-  }
-  return { domains, entries };
-}
-
-/** Reproduce checkDomain from bot.js */
-function checkDomain(input, domains, entries) {
-  const normalized = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-  const parts = normalized.split('.');
-  for (let i = 0; i < parts.length - 1; i++) {
-    const candidate = parts.slice(i).join('.');
-    if (domains.has(candidate)) {
-      return { matched: true, matchedAs: candidate, entry: entries.get(candidate) };
-    }
-  }
-  return { matched: false, matchedAs: null, entry: null };
-}
+// ─── Load the real implementation from bot.js ─────────────────────────────────
+// bot.js only runs main() when executed directly, so requiring it is safe and
+// these tests exercise the shipped code (previously they tested an inline
+// copy that could silently drift from bot.js).
+const { parseMDL, checkDomain, normalizeDomain, sanitizeForTerminal } = require('./bot.js');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 let passed = 0;
@@ -162,6 +132,41 @@ test('an unknown domain is not in real MDL', () => {
   const { domains: realDomains, entries: realEntries } = parseMDL(REAL_MDL);
   const r = checkDomain('this-domain-should-not-be-on-the-mdl-ever.example', realDomains, realEntries);
   assert.ok(!r.matched);
+});
+
+// ─── Normalisation / validation regression tests ──────────────────────────────
+console.log('\nnormalizeDomain — URLs, ports, invalid input');
+
+test('URL with port, path and query is matched', () => {
+  assert.ok(checkDomain('https://example-tracker.com:443/path?x=1', syntheticDomains, syntheticEntries).matched);
+});
+
+test('trailing root dot is matched', () => {
+  assert.ok(checkDomain('example-tracker.com.', syntheticDomains, syntheticEntries).matched);
+});
+
+test('userinfo and port without scheme are stripped', () => {
+  assert.strictEqual(normalizeDomain('user@example-tracker.com:8080'), 'example-tracker.com');
+});
+
+test('query/fragment without path are stripped', () => {
+  assert.strictEqual(normalizeDomain('example-tracker.com?x=1#frag'), 'example-tracker.com');
+});
+
+test('invalid input is flagged, not reported as unprotected', () => {
+  const r = checkDomain('not a domain', syntheticDomains, syntheticEntries);
+  assert.ok(!r.matched);
+  assert.strictEqual(r.invalid, true);
+});
+
+test('single label and empty input are invalid', () => {
+  assert.strictEqual(normalizeDomain('localhost'), null);
+  assert.strictEqual(normalizeDomain(''), null);
+  assert.strictEqual(normalizeDomain('-bad-.com'), null);
+});
+
+test('terminal escape sequences are stripped from output', () => {
+  assert.strictEqual(sanitizeForTerminal('\x1b[31mFAKE\x07'), '[31mFAKE');
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────────────
