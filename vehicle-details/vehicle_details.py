@@ -21,7 +21,9 @@ Example:
 
 import json
 import os
+import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 # ---------------------------------------------------------------------------
@@ -93,9 +95,13 @@ _COUNTRY: dict[str, str] = {
 
 
 def _char_value(c: str) -> int:
-    """Return the numeric VIN value of a character, or -1 if unmapped."""
-    if c.isdigit():
-        return int(c)
+    """Return the numeric VIN value of a character, or -1 if unmapped.
+
+    ASCII digits only: isdigit()/int() accept non-Latin digits and crash
+    on superscripts, which can never appear in a VIN.
+    """
+    if "0" <= c <= "9":
+        return ord(c) - ord("0")
     return _TRANSLITERATION.get(c, -1)
 
 
@@ -111,11 +117,18 @@ def validate_vin(vin: str) -> list[str]:
     if forbidden:
         errors.append(f"Contains forbidden character(s): {', '.join(sorted(forbidden))}.")
 
-    invalid_chars = {c for c in vin if not c.isalnum()}
+    invalid_chars = {c for c in vin if not re.fullmatch(r"[A-Z0-9]", c)}
     if invalid_chars:
-        errors.append(f"Contains non-alphanumeric character(s): {', '.join(sorted(invalid_chars))}.")
+        errors.append(
+            "Contains invalid character(s): "
+            + ", ".join(repr(c) for c in sorted(invalid_chars)) + ".")
 
     if errors:
+        return errors
+
+    # Check digit is mandatory only for North American VINs (first char
+    # 1-5); rejecting EU/Asian VINs here would block most local vehicles.
+    if vin[0] not in "12345":
         return errors
 
     total = sum(_char_value(c) * w for c, w in zip(vin, _WEIGHTS))
@@ -148,18 +161,50 @@ def _decode_static_fields(vin: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def load_store(path: str = DEFAULT_STORE) -> dict:
-    """Load the JSON store; return an empty dict if the file does not exist."""
+    """Load the JSON store; return an empty dict if the file does not exist.
+
+    A corrupted or wrong-shaped store raises ValueError with a clear
+    message instead of crashing later with TypeError/KeyError, and is
+    never silently overwritten (that would destroy the user's data).
+    """
     if not os.path.exists(path):
         return {}
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Store file {path} is corrupted: {exc}") from exc
+    if not isinstance(data, dict) or not all(
+        isinstance(k, str) and isinstance(v, dict) for k, v in data.items()
+    ):
+        raise ValueError(
+            f"Store file {path} has an unexpected format "
+            "(expected a JSON object of vehicle records).")
+    return data
 
 
 def save_store(store: dict, path: str = DEFAULT_STORE) -> None:
-    """Persist the store to disk, creating the file if necessary."""
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(store, fh, indent=2)
-        fh.write("\n")
+    """Persist the store atomically with owner-only permissions.
+
+    Writing via a temp file + os.replace means a crash mid-write cannot
+    truncate the existing store; 0600 keeps owner/plate data private.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".vehicles-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(store, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _now_iso() -> str:
@@ -232,14 +277,34 @@ def update_vehicle(
         raise KeyError(f"Vehicle {vin} not found. Use 'add' first.")
 
     record = store[vin]
+    if not isinstance(record, dict):
+        raise ValueError(f"Record for {vin} in the store is corrupted.")
+    if not isinstance(value, str):
+        raise ValueError(f"'{field}' value must be text.")
+    value = value.strip()
 
-    # Coerce mileage to int when possible
     if field == "mileage":
+        # int() alone would accept "-500", "+5" and "1_000".
+        if not re.fullmatch(r"\d{1,7}", value):
+            raise ValueError(
+                f"'mileage' must be a whole number 0-9999999; got '{value}'.")
+        record[field] = int(value)
+    elif field == "purchase_date":
         try:
-            record[field] = int(value)
+            datetime.strptime(value, "%Y-%m-%d")
         except ValueError:
-            raise ValueError(f"'mileage' must be an integer; got '{value}'.")
+            raise ValueError(
+                f"'purchase_date' must be a date YYYY-MM-DD; got '{value}'.")
+        record[field] = value
     else:
+        max_len = 2000 if field == "notes" else 100
+        if len(value) > max_len:
+            raise ValueError(f"'{field}' is too long (max {max_len} characters).")
+        # Control characters (incl. ESC) would later be printed raw to the
+        # terminal; allow only newline/tab inside notes.
+        allowed = "\n\t" if field == "notes" else ""
+        if any(ord(c) < 32 and c not in allowed or ord(c) == 127 for c in value):
+            raise ValueError(f"'{field}' contains control characters.")
         record[field] = value
 
     record["updated_at"] = _now_iso()
@@ -262,7 +327,7 @@ def get_vehicle(vin: str, store_path: str = DEFAULT_STORE) -> dict:
 def list_vehicles(store_path: str = DEFAULT_STORE) -> list[dict]:
     """Return all vehicle records sorted by VIN."""
     store = load_store(store_path)
-    return sorted(store.values(), key=lambda r: r["vin"])
+    return sorted(store.values(), key=lambda r: str(r.get("vin", "")))
 
 
 def remove_vehicle(vin: str, store_path: str = DEFAULT_STORE) -> dict:
@@ -284,6 +349,11 @@ def remove_vehicle(vin: str, store_path: str = DEFAULT_STORE) -> dict:
 # Display helpers
 # ---------------------------------------------------------------------------
 
+def _safe(text: object) -> str:
+    """Strip terminal control/escape characters before printing stored data."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(text))
+
+
 def _header(text: str) -> None:
     """Print a section title between horizontal rules."""
     print(f"\n{'─' * 60}")
@@ -293,7 +363,7 @@ def _header(text: str) -> None:
 
 def _print_record(record: dict) -> None:
     """Print decoded fields, user details, and timestamps for a vehicle."""
-    _header(f"Vehicle — {record['vin']}")
+    _header(f"Vehicle — {_safe(record.get('vin', '?'))}")
 
     static_labels = [
         ("WMI (pos 1–3)",     record.get("wmi", "")),
@@ -326,15 +396,15 @@ def _print_record(record: dict) -> None:
 
     print("\n  — Decoded (from VIN) —")
     for label, value in static_labels:
-        print(f"  {label:<{col}}{value}")
+        print(f"  {label:<{col}}{_safe(value)}")
 
     print("\n  — User details —")
     for label, value in user_labels:
-        print(f"  {label:<{col}}{value}")
+        print(f"  {label:<{col}}{_safe(value)}")
 
     print("\n  — Metadata —")
     for label, value in meta_labels:
-        print(f"  {label:<{col}}{value}")
+        print(f"  {label:<{col}}{_safe(value)}")
 
 
 # ---------------------------------------------------------------------------
@@ -405,9 +475,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {'─' * 17:<{col_vin}}{'─' * 15:<{col_nick}}{'─' * 20}")
             for r in vehicles:
                 print(
-                    f"  {r['vin']:<{col_vin}}"
-                    f"{(r.get('nickname') or ''):<{col_nick}}"
-                    f"{r.get('owner') or ''}"
+                    f"  {_safe(r.get('vin', '?')):<{col_vin}}"
+                    f"{_safe(r.get('nickname') or ''):<{col_nick}}"
+                    f"{_safe(r.get('owner') or '')}"
                 )
 
         elif cmd == "remove":
@@ -422,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
             _usage()
             return 1
 
-    except (ValueError, KeyError) as exc:
+    except (ValueError, KeyError, OSError) as exc:
         print(f"✗ Error: {exc}")
         return 1
 

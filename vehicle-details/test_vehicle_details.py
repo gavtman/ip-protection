@@ -254,6 +254,8 @@ class TestUpdateVehicle(unittest.TestCase):
         for field in UPDATABLE_FIELDS:
             if field == "mileage":
                 update_vehicle(EXAMPLE_VIN, field, "1000", self.store)
+            elif field == "purchase_date":
+                update_vehicle(EXAMPLE_VIN, field, "2026-01-15", self.store)
             else:
                 update_vehicle(EXAMPLE_VIN, field, f"test-{field}", self.store)
         record = get_vehicle(EXAMPLE_VIN, self.store)
@@ -358,6 +360,56 @@ class TestRemoveVehicle(unittest.TestCase):
         """Raise KeyError when removing a VIN absent from the store."""
         with self.assertRaises(KeyError):
             remove_vehicle("1HGBH41JXMN109186", self.store)
+
+
+
+class TestHardening(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self._tmp.name, "vehicles.json")
+        add_vehicle(EXAMPLE_VIN, self.store)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_european_vin_accepted(self):
+        rec = add_vehicle("WP0ZZZ99ZTS392124", self.store)
+        self.assertEqual(rec["country_of_origin"], "Germany")
+
+    def test_unicode_vin_rejected_not_crash(self):
+        self.assertTrue(validate_vin("\u00b2" * 17))
+
+    def test_corrupted_store_raises_value_error_and_is_preserved(self):
+        with open(self.store, "w") as fh:
+            fh.write("not json")
+        with self.assertRaises(ValueError):
+            list_vehicles(self.store)
+        with open(self.store) as fh:
+            self.assertEqual(fh.read(), "not json")
+
+    def test_wrong_shaped_store_raises_value_error(self):
+        with open(self.store, "w") as fh:
+            fh.write("[]")
+        with self.assertRaises(ValueError):
+            list_vehicles(self.store)
+
+    def test_negative_or_underscored_mileage_rejected(self):
+        for bad in ("-500", "1_000", "+5", "12.5"):
+            with self.assertRaises(ValueError):
+                update_vehicle(EXAMPLE_VIN, "mileage", bad, self.store)
+
+    def test_purchase_date_must_be_iso_date(self):
+        with self.assertRaises(ValueError):
+            update_vehicle(EXAMPLE_VIN, "purchase_date", "banana", self.store)
+        rec = update_vehicle(EXAMPLE_VIN, "purchase_date", "2026-01-15", self.store)
+        self.assertEqual(rec["purchase_date"], "2026-01-15")
+
+    def test_control_characters_rejected(self):
+        with self.assertRaises(ValueError):
+            update_vehicle(EXAMPLE_VIN, "owner", "Evil\x1b[31m", self.store)
+
+    def test_store_file_is_private(self):
+        self.assertEqual(oct(os.stat(self.store).st_mode & 0o777), "0o600")
 
 
 if __name__ == "__main__":
