@@ -149,8 +149,9 @@ site and this PRT has not expired, the token's cipher text is re-randomized and
 attached to the request. If there is no PRT associated with the top level site
 or the PRT is expired, the client randomly picks a PRT from pre-fetched PRTs,
 re-randomizes it, and associates it with the top level origin. For efficiency,
-implementations should store the registration list as a hash set so that each
-per-request lookup is O(1) rather than scanning the full list. \
+implementations should index the registration list (for example in a hash
+set) so that each per-request lookup is average-case O(1) rather than
+scanning the full list. \
 The client includes re-randomized PRTs in the
 [Sec-Probabilistic-Reveal-Token](https://source.chromium.org/chromium/chromium/src/+/main:net/http/http_network_transaction.cc;drc=0302427cb7d80ae6b980f50ae7eb5801bde36004;l=1298)
 header. Values are [Structured Header Byte
@@ -269,7 +270,7 @@ As re-randomization is a non-trivial computational operation the client should,
 without loss of privacy or security, pre-randomize tokens ahead of time, ready for
 attaching to connections. Computing re-randomization on the critical request
 path adds per-request latency; pre-randomizing during idle periods avoids this
-cost entirely.
+cost on the request path.
 
 ### PRT affinity to Top-Frame Site During a Delay Period
 

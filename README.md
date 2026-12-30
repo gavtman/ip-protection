@@ -150,10 +150,11 @@ in a third-party context (for example if the domain is embedded within another
 website). If that domain is accessed in a first-party context it will receive
 the original unmasked IP address. Domains that are not on the list will be
 unaffected in either third- or first-party contexts. This applies equally to
-Google-owned and non-Google-owned domains. Because every outbound request must
-be checked against the MDL, implementations should load the list into a hash
-set at startup to ensure O(1) per-request lookups rather than scanning the
-full list linearly.
+Google-owned and non-Google-owned domains. Because candidate third-party
+requests must be checked against the MDL, implementations should index the
+list (for example in a hash set of registrable domains, checking the request
+host's domain suffixes against it) to get average-case O(1) lookups rather
+than scanning the full list linearly for each request.
 
 #### The Masked Domain List Criteria
 
