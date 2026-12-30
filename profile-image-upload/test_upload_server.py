@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import struct
@@ -332,6 +333,56 @@ class TestUploadServer(unittest.TestCase):
             self.fail("Expected 404")
         except urllib.error.HTTPError as exc:
             self.assertEqual(exc.code, 404)
+
+    # ------------------------------------------------------------------
+    # Regression tests for the hardening fixes
+    # ------------------------------------------------------------------
+
+    def _raw_post(self, headers, body=b""):
+        conn = http.client.HTTPConnection("127.0.0.1", self._server.port, timeout=5)
+        conn.request("POST", "/upload", body=body, headers=headers)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, data
+
+    def test_reject_huge_content_length_before_reading_body(self):
+        # Declared body far above the cap, but no body actually sent: the
+        # server must answer 413 immediately instead of reading/waiting.
+        status, _ = self._raw_post({
+            "Content-Type": "multipart/form-data; boundary=B",
+            "Content-Length": str(upload_server.MAX_BODY_SIZE + 1),
+        })
+        self.assertEqual(status, 413)
+
+    def test_reject_invalid_content_length(self):
+        status, _ = self._raw_post({
+            "Content-Type": "multipart/form-data; boundary=B",
+            "Content-Length": "not-a-number",
+        })
+        self.assertEqual(status, 400)
+
+    def test_reject_malformed_multipart(self):
+        body = b"this is not multipart at all"
+        status, _ = self._raw_post({
+            "Content-Type": "multipart/form-data; boundary=B",
+            "Content-Length": str(len(body)),
+        }, body)
+        self.assertEqual(status, 400)
+
+    def test_uploads_directory_not_served(self):
+        for path in ("/uploads/", "/uploads/%2e%2e%2fupload_server.py"):
+            try:
+                urllib.request.urlopen(self._server.url(path))
+                self.fail(f"Expected 404 for {path}")
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, 404)
+
+    def test_uploaded_file_has_nosniff_header(self):
+        _, upload_body = self._server.post_upload(_make_png(), "h.png", "image/png")
+        with urllib.request.urlopen(self._server.url(upload_body["url"])) as resp:
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("sandbox", resp.headers.get("Content-Security-Policy", ""))
 
 
 if __name__ == "__main__":
