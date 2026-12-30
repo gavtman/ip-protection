@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -24,6 +24,22 @@ const MOCK_IP_DATA = {
   longitude: -122.0839,
 };
 
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+const IPV6_RE = /^[0-9a-fA-F:]+$/;
+
+/** Only ever interpolate a validated IP literal into a request URL. */
+function isValidIP(value) {
+  if (typeof value !== 'string') return false;
+  if (IPV4_RE.test(value)) return true;
+  return value.includes(':') && IPV6_RE.test(value) && value.length <= 45;
+}
+
+async function fetchJSON(url, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 export default function IPInfoScreen() {
   const [ipData, setIpData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -31,29 +47,46 @@ export default function IPInfoScreen() {
   const [masked, setMasked] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchIPData = async (isRefresh = false) => {
+  const abortRef = useRef(null);
+
+  const fetchIPData = useCallback(async (isRefresh = false) => {
+    // Cancel any in-flight lookup so a slow earlier response cannot
+    // overwrite a newer one, and cap each lookup at 10 s.
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), 10000);
+
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const ipRes = await fetch('https://api.ipify.org?format=json');
-      const { ip } = await ipRes.json();
-      const geoRes = await fetch(`https://ipapi.co/${ip}/json/`);
-      const geoData = await geoRes.json();
-      setIpData({ ...geoData, ip });
+      const { ip } = await fetchJSON('https://api.ipify.org?format=json', controller.signal);
+      if (!isValidIP(ip)) throw new Error('Invalid IP in response');
+      const geoData = await fetchJSON(
+        `https://ipapi.co/${encodeURIComponent(ip)}/json/`,
+        controller.signal
+      );
+      if (!geoData || geoData.error) throw new Error('Geo lookup failed');
+      if (!controller.signal.aborted) setIpData({ ...geoData, ip });
     } catch (e) {
+      if (controller.signal.aborted && abortRef.current !== controller) return;
       setError('Could not fetch live IP data. Showing demo data.');
       setIpData(MOCK_IP_DATA);
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      clearTimeout(timer);
+      if (abortRef.current === controller) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchIPData();
-  }, []);
+    return () => abortRef.current?.abort();
+  }, [fetchIPData]);
 
   const displayIP = useMemo(
     () => (masked ? maskIP(ipData?.ip) : ipData?.ip),
@@ -83,13 +116,13 @@ export default function IPInfoScreen() {
 
       <View style={styles.protectionCard}>
         <View style={styles.protectionHeader}>
-          <Text style={styles.protectionTitle}>IP PROTECTION STATUS</Text>
+          <Text style={styles.protectionTitle}>IP DISPLAY (DEMO)</Text>
           <TouchableOpacity
             style={[styles.toggleBtn, masked && styles.toggleBtnActive]}
             onPress={() => setMasked((m) => !m)}
           >
             <Text style={[styles.toggleText, masked && styles.toggleTextActive]}>
-              {masked ? '🛡️  ACTIVE' : '👁️  INACTIVE'}
+              {masked ? '🛡️  MASKED' : '👁️  VISIBLE'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -99,8 +132,9 @@ export default function IPInfoScreen() {
           <Text style={styles.ipValue} selectable>{displayIP}</Text>
           <Text style={styles.ipNote}>
             {masked
-              ? '✓ IP is masked via privacy proxy'
-              : '⚠ Real IP visible to third-parties'}
+              ? '✓ IP partially hidden on this screen only'
+              : '⚠ Full IP shown on this screen'}
+            {'\n'}This app does not proxy your traffic. Lookup sends your IP to ipapi.co.
           </Text>
         </View>
       </View>
@@ -116,18 +150,21 @@ export default function IPInfoScreen() {
         icon="📌"
         label="Coordinates"
         value={
-          ipData?.latitude && ipData?.longitude
+          Number.isFinite(Number(ipData?.latitude)) &&
+          Number.isFinite(Number(ipData?.longitude)) &&
+          ipData?.latitude != null &&
+          ipData?.longitude != null
             ? `${Number(ipData.latitude).toFixed(4)}, ${Number(ipData.longitude).toFixed(4)}`
             : '—'
         }
       />
 
-      <Text style={styles.sectionTitle}>PROXY CHAIN</Text>
+      <Text style={styles.sectionTitle}>PROXY CHAIN (ILLUSTRATIVE)</Text>
       <View style={styles.proxyCard}>
         <ProxyHop
           step={1}
           label="Your Device"
-          ip={ipData?.ip ?? '…'}
+          ip={displayIP ?? '…'}
           active
           first
         />

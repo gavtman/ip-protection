@@ -36,7 +36,7 @@ const DOMAINS = [
   { id: '9',  domain: 'demdex.net',                company: 'Adobe',      category: 'Advertising' },
   { id: '10', domain: 'amazon-adsystem.com',       company: 'Amazon',     category: 'Advertising' },
   { id: '11', domain: 'cloudfront.net',            company: 'Amazon',     category: 'CDN' },
-  { id: '12', domain: 'fastly.net',                company: 'Fastly',     category: 'CDN' },
+  { id: '12', domain: 'sc-static.net',             company: 'Snap',       category: 'Social' },
   { id: '13', domain: 'cloudflareinsights.com',    company: 'Cloudflare', category: 'Analytics' },
   { id: '14', domain: 'hotjar.com',                company: 'Hotjar',     category: 'Analytics' },
   { id: '15', domain: 'mixpanel.com',              company: 'Mixpanel',   category: 'Analytics' },
@@ -45,10 +45,10 @@ const DOMAINS = [
   { id: '18', domain: 'twitter.com',               company: 'X Corp',     category: 'Social' },
   { id: '19', domain: 'ads.twitter.com',           company: 'X Corp',     category: 'Advertising' },
   { id: '20', domain: 'linkedin.com',              company: 'Microsoft',  category: 'Social' },
-  { id: '21', domain: 'snap.com',                  company: 'Snap',       category: 'Social' },
+  { id: '21', domain: 'snapchat.com',              company: 'Snap',       category: 'Social' },
   { id: '22', domain: 'sentry.io',                 company: 'Sentry',     category: 'Telemetry' },
   { id: '23', domain: 'newrelic.com',              company: 'New Relic',  category: 'Telemetry' },
-  { id: '24', domain: 'datadog-browser-agent.com', company: 'Datadog',    category: 'Telemetry' },
+  { id: '24', domain: 'datadoghq-browser-agent.com', company: 'Datadog',    category: 'Telemetry' },
   { id: '25', domain: 'maps.googleapis.com',       company: 'Google',     category: 'Maps' },
   { id: '26', domain: 'criteo.com',                company: 'Criteo',     category: 'Advertising' },
   { id: '27', domain: 'quantserve.com',            company: 'Quantcast',  category: 'Analytics' },
@@ -128,13 +128,17 @@ export default function DomainsScreen() {
           }}
         />
 
+        <Text style={styles.sampleNote}>
+          Sample of 30 entries from Masked-Domain-List.md (4,335 domains).
+          Listing here does not mean this app masks your traffic.
+        </Text>
         <View style={styles.statsRow}>
           <Text style={styles.statsText}>
             <Text style={styles.statsCount}>{filtered.length}</Text>
-            {' '}domains protected
+            {' '}sample domains from the MDL
           </Text>
           <View style={styles.shieldBadge}>
-            <Text style={styles.shieldText}>🛡️ ALL MASKED</Text>
+            <Text style={styles.shieldText}>🛡️ SAMPLE LIST</Text>
           </View>
         </View>
       </View>
@@ -181,7 +185,7 @@ function DomainCard({ domain }) {
           <Text style={[styles.catText, { color: colors.text }]}>{domain.category}</Text>
         </View>
         <View style={styles.protectedBadge}>
-          <Text style={styles.protectedText}>✓ MASKED</Text>
+          <Text style={styles.protectedText}>✓ ON MDL</Text>
         </View>
       </View>
     </View>
@@ -231,6 +235,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.5,
   },
+  sampleNote: { color: '#4a6a5a', fontSize: 11, lineHeight: 15, paddingBottom: 8 },
   statsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

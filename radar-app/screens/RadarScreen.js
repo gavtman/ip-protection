@@ -95,15 +95,14 @@ export default function RadarScreen() {
   });
 
   useEffect(() => {
-    Animated.loop(
+    const sweepLoop = Animated.loop(
       Animated.timing(sweepAnim, {
         toValue: 360,
         duration: 3000,
         useNativeDriver: true,
       })
-    ).start();
-
-    Animated.loop(
+    );
+    const pulseLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
           toValue: 1.08,
@@ -116,13 +115,21 @@ export default function RadarScreen() {
           useNativeDriver: true,
         }),
       ])
-    ).start();
+    );
+    sweepLoop.start();
+    pulseLoop.start();
 
     const listenerId = sweepAnim.addListener(({ value }) => {
       sweepAngle.current = value;
     });
-    return () => sweepAnim.removeListener(listenerId);
-  }, []);
+    // Stop the loops on unmount; previously they ran forever and kept
+    // animating (and retaining) an unmounted screen.
+    return () => {
+      sweepAnim.removeListener(listenerId);
+      sweepLoop.stop();
+      pulseLoop.stop();
+    };
+  }, [sweepAnim, pulseAnim, sweepAngle]);
 
   const sweepRotation = sweepAnim.interpolate({
     inputRange: [0, 360],
@@ -149,7 +156,7 @@ export default function RadarScreen() {
       <View style={styles.statusRow}>
         <View style={styles.statusBadge}>
           <View style={styles.statusDot} />
-          <Text style={styles.statusText}>PROTECTED</Text>
+          <Text style={styles.statusText}>DEMO — SIMULATED</Text>
         </View>
         <Text style={styles.threatText}>
           THREAT: <Text style={styles.threatLevel}>{stats.threatLevel}</Text>
@@ -249,10 +256,10 @@ export default function RadarScreen() {
       </Animated.View>
 
       <View style={styles.statsGrid}>
-        <StatCard label="Protected Requests" value={stats.protectedRequests.toLocaleString()} icon="🛡️" />
-        <StatCard label="Masked IPs" value={stats.maskedIPs} icon="🎭" />
-        <StatCard label="Active Connections" value={stats.activeConnections} icon="📡" />
-        <StatCard label="Threat Level" value={stats.threatLevel} icon="⚠️" accent />
+        <StatCard label="Protected Requests (demo)" value={stats.protectedRequests.toLocaleString()} icon="🛡️" />
+        <StatCard label="Masked IPs (demo)" value={stats.maskedIPs} icon="🎭" />
+        <StatCard label="Active Connections (demo)" value={stats.activeConnections} icon="📡" />
+        <StatCard label="Threat Level (demo)" value={stats.threatLevel} icon="⚠️" accent />
       </View>
 
       <View style={styles.infoCard}>
