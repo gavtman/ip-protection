@@ -24,9 +24,10 @@ track users across websites over time.
 
 ### Protect Users in Incognito Mode
 
-IP Protection is available exclusively in Chrome's Incognito mode on Android
-and Desktop. Users can disable the feature at any time. Enterprise-managed
-versions of Chrome can enable the feature, but it is off by default.
+IP Protection was designed to be available exclusively in Chrome's Incognito
+mode on Android and Desktop. Users can disable the feature at any time.
+Enterprise-managed versions of Chrome can enable the feature, but it is off
+by default.
 
 ### Preserve Coarse Geolocation
 
@@ -92,6 +93,8 @@ IP address unchanged.
 
 ## Availability
 
-IP Protection is available in the countries listed in
-[Supported-Countries.md](./Supported-Countries.md). The feature launched to
-Chrome Stable no sooner than July 2025 and availability is expanding over time.
+The proposal planned availability in the countries listed in
+[Supported-Countries.md](./Supported-Countries.md), launching to Chrome
+Stable no sooner than July 2025 and expanding over time. This repository is
+being archived (see the notice at the top), so check the Privacy Sandbox
+feature status linked there for the feature's current availability.
