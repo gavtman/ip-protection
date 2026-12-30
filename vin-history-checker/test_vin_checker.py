@@ -137,5 +137,30 @@ class TestHistoryLinks(unittest.TestCase):
         self.assertTrue(any("NHTSA" in n for n in names))
 
 
+class TestHardening(unittest.TestCase):
+    def test_unicode_digits_and_letters_rejected_not_crash(self):
+        for vin in ("\u00c4" * 17, "\u0663" * 17, "\u00b2" * 17):
+            errors = validate_vin(vin)
+            self.assertTrue(any("invalid" in e for e in errors), vin)
+
+    def test_european_vin_without_check_digit_is_valid(self):
+        # Porsche VIN: position 9 is not a check digit outside North America.
+        self.assertEqual(validate_vin("WP0ZZZ99ZTS392124"), [])
+        d = decode_vin("WP0ZZZ99ZTS392124")
+        self.assertFalse(d["check_digit_required"])
+
+    def test_decode_short_vin_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            decode_vin("ABC")
+
+    def test_history_links_reject_malformed_vin(self):
+        with self.assertRaises(ValueError):
+            history_links("not-a-vin/../../etc")
+
+    def test_model_year_disambiguated_by_position_7(self):
+        # Position 7 of the example is 'U' (alphabetic) -> 2015, not 1985.
+        self.assertEqual(decode_vin("3MZBM1U77FM131942")["model_year"], 2015)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

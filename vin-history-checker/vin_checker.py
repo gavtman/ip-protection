@@ -10,6 +10,7 @@ Usage:
     python3 vin_checker.py 3MZBM1U77FM131942
 """
 
+import re
 import sys
 import urllib.parse
 
@@ -108,10 +109,32 @@ _HISTORY_SERVICES: list[dict[str, str]] = [
 # ---------------------------------------------------------------------------
 
 def _char_value(c: str) -> int:
-    """Return the numeric value of a VIN character."""
-    if c.isdigit():
-        return int(c)
+    """Return the numeric value of a VIN character (-1 if not a VIN char).
+
+    Only ASCII digits count: str.isdigit()/int() also accept e.g. Arabic-Indic
+    digits and crash on superscripts, neither of which can appear in a VIN.
+    """
+    if "0" <= c <= "9":
+        return ord(c) - ord("0")
     return _TRANSLITERATION.get(c, -1)
+
+
+def _structural_errors(vin: str) -> list[str]:
+    """Length/charset errors (everything except the check digit)."""
+    errors: list[str] = []
+    if len(vin) != 17:
+        errors.append(f"Length is {len(vin)}, must be 17 characters.")
+    forbidden = set(vin) & {"I", "O", "Q"}
+    if forbidden:
+        errors.append(f"Contains forbidden character(s): {', '.join(sorted(forbidden))}.")
+    # VINs use ASCII A-Z/0-9 only; isalnum() would accept accented and
+    # non-Latin letters/digits, which then break check-digit arithmetic.
+    invalid_chars = {c for c in vin if not re.fullmatch(r"[A-Z0-9]", c)}
+    if invalid_chars:
+        errors.append(
+            "Contains invalid character(s): "
+            + ", ".join(repr(c) for c in sorted(invalid_chars)) + ".")
+    return errors
 
 
 def validate_vin(vin: str) -> list[str]:
@@ -120,26 +143,16 @@ def validate_vin(vin: str) -> list[str]:
     An empty list means the VIN is valid.
     """
     vin = vin.strip().upper()
-    errors: list[str] = []
-
-    if len(vin) != 17:
-        errors.append(f"Length is {len(vin)}, must be 17 characters.")
-
-    # Forbidden characters: I, O, Q (visually ambiguous)
-    forbidden = set(vin) & {"I", "O", "Q"}
-    if forbidden:
-        errors.append(f"Contains forbidden character(s): {', '.join(sorted(forbidden))}.")
-
-    # Characters must be alphanumeric (after removing forbidden)
-    invalid_chars = {c for c in vin if not c.isalnum()}
-    if invalid_chars:
-        errors.append(f"Contains non-alphanumeric character(s): {', '.join(sorted(invalid_chars))}.")
-
+    errors = _structural_errors(vin)
     if errors:
         # Don't attempt check-digit validation on a malformed VIN
         return errors
 
-    # Check digit (position 9, index 8)
+    # Check digit (position 9, index 8) is mandatory only for North American
+    # VINs (first character 1-5). Elsewhere position 9 is manufacturer data,
+    # so a mismatch there must not brand a genuine EU/Asian VIN "invalid".
+    if vin[0] not in "12345":
+        return errors
     total = sum(_char_value(c) * w for c, w in zip(vin, _WEIGHTS))
     remainder = total % 11
     expected = "X" if remainder == 10 else str(remainder)
@@ -153,8 +166,15 @@ def validate_vin(vin: str) -> list[str]:
 
 
 def decode_vin(vin: str) -> dict:
-    """Decode the major fields of a VIN into a dictionary."""
-    vin = vin.upper()
+    """Decode the major fields of a VIN into a dictionary.
+
+    Raises ValueError for a structurally malformed VIN instead of crashing
+    with IndexError or decoding garbage values.
+    """
+    vin = vin.strip().upper()
+    errors = _structural_errors(vin)
+    if errors:
+        raise ValueError("; ".join(errors))
     wmi = vin[0:3]
     vds = vin[3:9]
     vis = vin[9:17]
@@ -164,6 +184,11 @@ def decode_vin(vin: str) -> dict:
 
     model_year_char = vin[9]
     possible_years = _MODEL_YEAR.get(model_year_char, [])
+    # Position 7 disambiguates the 30-year cycle on North American VINs:
+    # alphabetic -> 2010-2039, numeric -> 1980-2009.
+    model_year = None
+    if len(possible_years) == 2:
+        model_year = possible_years[1] if vin[6].isalpha() else possible_years[0]
 
     plant = vin[10]
     sequence = vin[11:17]
@@ -182,6 +207,8 @@ def decode_vin(vin: str) -> dict:
         "country": country,
         "model_year_char": model_year_char,
         "possible_years": possible_years,
+        "model_year": model_year,
+        "check_digit_required": vin[0] in "12345",
         "plant": plant,
         "sequence": sequence,
         "check_digit": check_char,
@@ -192,7 +219,15 @@ def decode_vin(vin: str) -> dict:
 
 
 def history_links(vin: str) -> list[dict[str, str]]:
-    """Return a list of populated history-service entries for the given VIN."""
+    """Return history-service entries for a valid VIN (ValueError if not).
+
+    Refusing malformed input avoids sending junk/typos to third-party
+    services embedded in the generated URLs.
+    """
+    vin = vin.strip().upper()
+    errors = validate_vin(vin)
+    if errors:
+        raise ValueError("; ".join(errors))
     result = []
     for svc in _HISTORY_SERVICES:
         entry = dict(svc)
@@ -214,7 +249,10 @@ def _header(text: str) -> None:
 def print_report(vin: str) -> int:
     """Print a full report and return 0 (ok) or 1 (invalid VIN)."""
     vin = vin.strip().upper()
-    print(f"\nVIN History Checker — {vin}")
+    # Never echo raw argv to the terminal: escape sequences in the argument
+    # could otherwise manipulate the user's terminal.
+    safe_vin = vin if re.fullmatch(r"[A-Z0-9-]{0,32}", vin) else repr(vin)
+    print(f"\nVIN History Checker — {safe_vin}")
 
     # ── Validation ──────────────────────────────────────────────────────────
     _header("Validation")
@@ -224,7 +262,12 @@ def print_report(vin: str) -> int:
         for e in errors:
             print(f"    • {e}")
         return 1
-    print("  ✓ VIN structure and check digit are valid.")
+    decoded_pre = decode_vin(vin)
+    if decoded_pre["check_valid"]:
+        print("  ✓ VIN structure and check digit are valid.")
+    else:
+        print("  ✓ VIN structure is valid (check digit not required "
+              "outside North America).")
 
     # ── Decode ───────────────────────────────────────────────────────────────
     decoded = decode_vin(vin)
@@ -237,9 +280,10 @@ def print_report(vin: str) -> int:
         ("Country of origin", decoded["country"]),
         ("Model year code",   decoded["model_year_char"]),
         ("Possible year(s)",  " or ".join(str(y) for y in decoded["possible_years"]) or "Unknown"),
+        ("Likely model year", str(decoded["model_year"]) if decoded["model_year"] else "Unknown"),
         ("Assembly plant",    decoded["plant"]),
         ("Serial number",     decoded["sequence"]),
-        ("Check digit",       f"{decoded['check_digit']}  ✓  (weighted sum {decoded['weighted_sum']} mod 11 = {decoded['weighted_sum'] % 11})"),
+        ("Check digit",       f"{decoded['check_digit']}  {'✓' if decoded['check_valid'] else '(not required for this region)'}  (weighted sum {decoded['weighted_sum']} mod 11 = {decoded['weighted_sum'] % 11})"),
     ]
     col = max(len(f[0]) for f in fields) + 2
     for label, value in fields:
